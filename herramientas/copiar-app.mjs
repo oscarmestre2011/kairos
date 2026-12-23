@@ -96,6 +96,19 @@ function rutasDe(contenido, desde) {
     .filter((r) => r && !r.startsWith('..'))
 }
 
+/**
+ * Trozos que un JS compilado carga por su cuenta: Vite los nombra como "./nombre-HASH.js" (o
+ * "assets/nombre-HASH.js"), siempre en la misma carpeta assets/.
+ */
+function trozosDe(contenido) {
+  const texto = contenido.toString('utf8')
+  const trozos = new Set()
+  for (const m of texto.matchAll(/["'`](?:\.\/|assets\/|\/gymlog\/assets\/)([\w.-]+-[\w-]{6,}\.(?:js|css))["'`]/g)) {
+    trozos.add('assets/' + m[1])
+  }
+  return [...trozos]
+}
+
 console.log(`Copiando la app de ${ORIGEN}\n  a ${destino}\n`)
 
 /**
@@ -181,10 +194,19 @@ while (cola.length) {
     await writeFile(join(destino, ruta), arreglado, 'utf8')
   }
 
-  // De los archivos de texto se sacan mas recursos (el JS no: ahi las rutas van compiladas y
-  // ademas se descubren solas por el HTML).
+  // De los archivos de texto se sacan mas recursos.
   if (/\.(html|webmanifest|css|json)$/i.test(ruta)) {
     for (const siguiente of rutasDe(traido.contenido, ruta)) {
+      if (!vistos.has(siguiente)) cola.push(siguiente)
+    }
+  }
+
+  // Del JS compilado, los trozos que el programa carga MAS TARDE (import("./catalogo-x.js")).
+  // El HTML no los nombra, asi que sin esto no se copiaban: paso el 23-12-2026 con el catalogo
+  // de ejercicios, que en kairosentrena.com/app daba 404 aunque en la publicacion de gymlog
+  // estaba bien.
+  if (/^assets\/.*\.js$/i.test(ruta)) {
+    for (const siguiente of trozosDe(traido.contenido)) {
       if (!vistos.has(siguiente)) cola.push(siguiente)
     }
   }
@@ -201,6 +223,17 @@ for (const imprescindible of IMPRESCINDIBLES) {
 }
 const compilado = [...descargados].find((r) => /^assets\/index-.*\.js$/.test(r))
 if (!compilado) faltan.push('assets/index-*.js')
+// Cada trozo que el programa pide tiene que estar copiado (si no, esa pantalla falla).
+for (const r of descargados) {
+  if (!/^assets\/.*\.js$/.test(r)) continue
+  for (const trozo of trozosDe(await readFile(join(destino, r)).catch(() => Buffer.from('')))) {
+    try {
+      await readFile(join(destino, trozo))
+    } catch {
+      faltan.push(`${trozo} (lo pide ${r})`)
+    }
+  }
+}
 
 console.log(`\n${descargados.size} archivos, ${(bytes / 1024).toFixed(0)} KB en total`)
 
